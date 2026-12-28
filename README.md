@@ -70,7 +70,7 @@ is set up with a single passive **Status** binary sensor instead of the light en
 reads **On** while the device is advertising over Bluetooth and **Off** when it stops.
 These devices only advertise while powered on, so this tracks the device's on/off without
 ever connecting to it. It listens for advertisements only and never competes for the
-device's single connection slot. Off is reported after about 2.5 minutes without an
+device's single connection slot. Off is reported after about 5 minutes without an
 advertisement.
 
 ## Known limitations / TODO

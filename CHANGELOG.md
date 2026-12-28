@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.15
+
+- **Fix the Status sensor flapping while the device is still on.** Home
+  Assistant doesn't notify integrations about repeated identical
+  advertisements, so a device that kept advertising the same data was reported
+  off after ~2.5 minutes. The sensor now checks when the device was last heard,
+  which includes those repeats.
+- **Fix a false On after a Home Assistant restart.** A cached advertisement is
+  now judged by its real age instead of being treated as new.
+- Off is now reported after ~5 minutes without an advertisement (was ~2.5), to
+  tolerate a weak signal.
+
 ## 0.1.14
 
 - Give the non-light **Status** sensor a water-pump icon (shown filled when on

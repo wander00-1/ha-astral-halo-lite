@@ -20,7 +20,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.util import dt as dt_util
 
 from . import HaloConfigEntry
 from .const import CONF_SERIAL, DOMAIN
@@ -30,7 +29,7 @@ from .const import CONF_SERIAL, DOMAIN
 # for a while" means off. Flag off after this long without an advertisement,
 # checked on a shorter cadence so the off edge lands within CHECK_INTERVAL of
 # that point. The gap absorbs a few missed advertisements without flapping.
-OFF_AFTER = timedelta(seconds=150)
+OFF_AFTER = timedelta(minutes=5)
 CHECK_INTERVAL = timedelta(seconds=30)
 
 
@@ -60,7 +59,8 @@ class HaloAdvertisingBinarySensor(BinarySensorEntity):
     def __init__(self, entry: HaloConfigEntry) -> None:
         self._address: str = entry.data[CONF_ADDRESS]
         self._attr_unique_id = f"{self._address}_advertising"
-        self._last_seen: datetime | None = None
+        # Monotonic time of the newest advertisement, on the bluetooth clock.
+        self._last_seen: float | None = None
         serial = entry.data.get(CONF_SERIAL)
         self._attr_device_info = DeviceInfo(
             connections={(dr.CONNECTION_BLUETOOTH, self._address)},
@@ -71,19 +71,9 @@ class HaloAdvertisingBinarySensor(BinarySensorEntity):
         )
 
     async def async_added_to_hass(self) -> None:
-        # Seed from the last cached advertisement so the state is right at
-        # startup instead of unknown. If that cache is stale (the device is
-        # actually off), the periodic check flips it off within OFF_AFTER.
-        if (
-            bluetooth.async_last_service_info(
-                self.hass, self._address, connectable=False
-            )
-            is not None
-        ):
-            self._last_seen = dt_util.utcnow()
-            self._attr_is_on = True
-        else:
-            self._attr_is_on = False
+        # Seed from the last cached advertisement, judged by its real age so a
+        # stale cache entry does not show as on after a restart.
+        self._refresh()
 
         self.async_on_remove(
             bluetooth.async_register_callback(
@@ -98,20 +88,42 @@ class HaloAdvertisingBinarySensor(BinarySensorEntity):
         )
 
     @callback
+    def _refresh(self) -> bool:
+        """Recompute the state, returning True if it changed.
+
+        Home Assistant does not run callbacks for an advertisement identical
+        to the previous one, but it does record when that one was heard. So
+        read the time from the last service info rather than relying on the
+        callback alone, or a steadily advertising device would look off.
+        """
+        info = bluetooth.async_last_service_info(
+            self.hass, self._address, connectable=False
+        )
+        if info is not None:
+            self._mark_seen(info.time)
+        is_on = (
+            self._last_seen is not None
+            and bluetooth.MONOTONIC_TIME() - self._last_seen
+            <= OFF_AFTER.total_seconds()
+        )
+        changed = is_on != self._attr_is_on
+        self._attr_is_on = is_on
+        return changed
+
+    @callback
+    def _mark_seen(self, seen: float) -> None:
+        if self._last_seen is None or seen > self._last_seen:
+            self._last_seen = seen
+
+    @callback
     def _advertisement_seen(
         self, service_info: BluetoothServiceInfoBleak, change: BluetoothChange
     ) -> None:
-        self._last_seen = dt_util.utcnow()
-        if not self._attr_is_on:
-            self._attr_is_on = True
+        self._mark_seen(service_info.time)
+        if self._refresh():
             self.async_write_ha_state()
 
     @callback
     def _check_stale(self, now: datetime) -> None:
-        if (
-            self._attr_is_on
-            and self._last_seen is not None
-            and now - self._last_seen > OFF_AFTER
-        ):
-            self._attr_is_on = False
+        if self._refresh():
             self.async_write_ha_state()
